@@ -279,7 +279,7 @@
 
   <section id="region-section">
     <h2 class="section-title">West Side vs. East Side</h2>
-    <p class="section-dek" id="regionDek">Stations grouped by ZIP code (ZCTA), across the date range selected above. Each ZIP is shaded and labeled with its average regular-grade price and how far that sits from the city-wide average.</p>
+    <p class="section-dek" id="regionDek">Stations grouped by the informal districts El Pasoans actually use (Westside, Northeast, Central, and so on), across the date range selected above. Each district is shaded and labeled with its average regular-grade price and how far that sits from the city-wide average.</p>
     <div class="panel map-full-bleed" style="padding:0; border-left:none; border-right:none;"><div id="regionMap"></div></div>
     <p class="chart-note" id="regionNote"></p>
     <p class="section-dek" style="margin-top:14px;">
@@ -756,22 +756,22 @@ function renderBrandChart() {
 
 async function loadRegionGeo() {
   try {
-    const [geo, zipLookup] = await Promise.all([
-      fetch('epaso_zcta_used.geojson').then(r => r.json()),
-      fetch('station_zip.json').then(r => r.json())
+    const [geo, districtLookup] = await Promise.all([
+      fetch('el_paso_districts.geojson').then(r => r.json()),
+      fetch('station_district.json').then(r => r.json())
     ]);
     zctaGeo = geo;
-    stationZip = zipLookup;
+    stationZip = districtLookup;
     renderRegionChart();
   } catch (err) {
-    console.error('Could not load ZIP boundary data', err);
-    document.getElementById('regionNote').textContent = 'ZIP-code boundary data failed to load.';
+    console.error('Could not load district boundary data', err);
+    document.getElementById('regionNote').textContent = 'Neighborhood boundary data failed to load.';
   }
 }
 
 function renderRegionChart() {
   const MIN_SAMPLES = 20;
-  const MIN_PER_ZIP = 8; // don't label a ZIP off a handful of noisy readings
+  const MIN_PER_DISTRICT = 8; // don't label a district off a handful of noisy readings
   const start = elStart.value ? DateTime.fromISO(elStart.value) : null;
   const end = elEnd.value ? DateTime.fromISO(elEnd.value) : null;
   const inRange = rawRows.filter(r => (!start || r.date >= start) && (!end || r.date <= end) && r.lng && r.lat);
@@ -779,7 +779,7 @@ function renderRegionChart() {
   if (regionMapInstance) { regionMapInstance.remove(); regionMapInstance = null; }
 
   if (!zctaGeo || !stationZip) {
-    document.getElementById('regionNote').textContent = 'Loading ZIP-code boundaries…';
+    document.getElementById('regionNote').textContent = 'Loading neighborhood boundaries…';
     return;
   }
 
@@ -788,37 +788,44 @@ function renderRegionChart() {
     return;
   }
 
-  // Group readings by the real ZIP Code Tabulation Area (ZCTA) each
-  // station sits in - a prescribed Census geography - rather than an
-  // abstract east/west split, so the map lines up with recognizable
-  // city boundaries.
-  const byZip = {};
+  // Group readings by the locally-recognized El Paso district each
+  // station sits in (Westside/Upper Valley, Northeast, Central,
+  // Mid-Valley, Far East, Lower Valley) rather than an abstract
+  // east/west split or an unfamiliar postal boundary. These district
+  // lines are an informal, hand-drawn approximation of how El Pasoans
+  // actually describe "sides of town" - not an official boundary - and
+  // each station's own district is assigned once (by its address and
+  // location), then the shaded area for each district is a Voronoi
+  // tessellation over all 266 stations, merged by district, so the
+  // boundary between two districts runs along the real midpoint between
+  // their nearest stations rather than a straight ruler line.
+  const byDistrict = {};
   inRange.forEach(r => {
-    const zip = stationZip[String(r.id)];
-    if (!zip) return;
-    (byZip[zip] = byZip[zip] || []).push(r.regular);
+    const d = stationZip[String(r.id)];
+    if (!d) return;
+    (byDistrict[d] = byDistrict[d] || []).push(r.regular);
   });
 
   const overallAvg = inRange.reduce((a, r) => a + r.regular, 0) / inRange.length;
-  const zipStats = {};
-  Object.entries(byZip).forEach(([zip, prices]) => {
-    if (prices.length < MIN_PER_ZIP) return;
-    zipStats[zip] = {
+  const districtStats = {};
+  Object.entries(byDistrict).forEach(([d, prices]) => {
+    if (prices.length < MIN_PER_DISTRICT) return;
+    districtStats[d] = {
       avg: prices.reduce((a, b) => a + b, 0) / prices.length,
       n: prices.length
     };
   });
 
-  const avgs = Object.values(zipStats).map(s => s.avg);
+  const avgs = Object.values(districtStats).map(s => s.avg);
   if (avgs.length < 2) {
-    document.getElementById('regionNote').textContent = 'Not enough geolocated readings across distinct ZIP codes in this date range to compare regions.';
+    document.getElementById('regionNote').textContent = 'Not enough geolocated readings across distinct districts in this date range to compare regions.';
     return;
   }
   const spread = Math.max(...avgs) - Math.min(...avgs);
 
   document.getElementById('regionNote').textContent =
-    `Based on ${inRange.length} geolocated readings in the selected date range, grouped by ZIP code (ZCTA). ` +
-    `Across the ${avgs.length} ZIPs with enough readings to compare, the cheapest-to-priciest gap is $${spread.toFixed(2)}.`;
+    `Based on ${inRange.length} geolocated readings in the selected date range, grouped by informal El Paso district. ` +
+    `Across the ${avgs.length} districts with enough readings to compare, the cheapest-to-priciest gap is $${spread.toFixed(2)}.`;
 
   const lo = Math.min(...avgs), hi = Math.max(...avgs);
   const colorFor = (p) => {
@@ -832,28 +839,28 @@ function renderRegionChart() {
 
   regionMapInstance = L.map('regionMap', { scrollWheelZoom: true, zoomControl: true });
   L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
-    attribution: 'Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ &middot; ZIP boundaries: US Census Bureau',
+    attribution: 'Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ &middot; district lines are an informal approximation',
     maxZoom: 16
   }).addTo(regionMapInstance);
 
   const layer = L.geoJSON(zctaGeo, {
     style: feature => {
-      const s = zipStats[feature.properties.zip];
+      const s = districtStats[feature.properties.district];
       return s
         ? { color: '#111111', weight: 1, fillColor: colorFor(s.avg), fillOpacity: 0.6 }
         : { color: '#999999', weight: 0.75, fillColor: '#eeeeee', fillOpacity: 0.25, dashArray: '2,3' };
     },
     onEachFeature: (feature, lyr) => {
-      const zip = feature.properties.zip;
-      const s = zipStats[zip];
+      const d = feature.properties.district;
+      const s = districtStats[d];
       if (!s) {
-        lyr.bindTooltip(`${zip} — not enough readings`, { sticky: true });
+        lyr.bindTooltip(`${d} — not enough readings`, { sticky: true });
         return;
       }
       const diff = s.avg - overallAvg;
       const diffStr = (diff >= 0 ? '+' : '−') + '$' + Math.abs(diff).toFixed(2) + ' vs. avg';
       lyr.bindTooltip(
-        `<strong>${zip}</strong><br>$${s.avg.toFixed(2)} avg (${diffStr})<br>${s.n} readings`,
+        `<strong>${d}</strong><br>$${s.avg.toFixed(2)} avg (${diffStr})<br>${s.n} readings`,
         { sticky: true }
       );
     }
@@ -861,15 +868,15 @@ function renderRegionChart() {
 
   regionMapInstance.fitBounds(layer.getBounds(), { padding: [12, 12] });
 
-  // Only print a text label inside ZIPs that render large enough on screen
-  // to hold one without colliding with its neighbors; small ZIPs still
-  // have their price on hover via the tooltip bound above.
+  // Only print a text label inside districts that render large enough on
+  // screen to hold one without colliding with its neighbors; small
+  // districts still have their price on hover via the tooltip above.
   const MIN_LABEL_PX = 70;
   regionMapInstance.whenReady(() => {
     setTimeout(() => {
       layer.eachLayer(lyr => {
-        const zip = lyr.feature.properties.zip;
-        const s = zipStats[zip];
+        const d = lyr.feature.properties.district;
+        const s = districtStats[d];
         if (!s) return;
         const b = lyr.getBounds();
         const nw = regionMapInstance.latLngToContainerPoint(b.getNorthWest());
@@ -881,8 +888,8 @@ function renderRegionChart() {
         L.marker(b.getCenter(), {
           icon: L.divIcon({
             className: 'region-label',
-            html: `<span class="band-name">${zip}</span><span class="band-price">$${s.avg.toFixed(2)}</span><span class="band-diff">${diffStr}</span>`,
-            iconSize: [96, 48]
+            html: `<span class="band-name">${d}</span><span class="band-price">$${s.avg.toFixed(2)}</span><span class="band-diff">${diffStr}</span>`,
+            iconSize: [120, 54]
           }),
           interactive: false
         }).addTo(regionMapInstance);
